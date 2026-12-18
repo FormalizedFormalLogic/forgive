@@ -1,0 +1,109 @@
+name: Update rc
+
+# Every six hours (and on demand) the `rc` branch is moved to the newest Lean release candidate, if
+# one is ahead of every stable release. `main` never carries a candidate; see `update-deps.yml`.
+#
+# The branch is disposable: each candidate rebuilds it as the tip of `main` plus one commit that
+# moves the pins. The tags keep the earlier candidates. It is pushed only once the build and the
+# tests pass, and `tag-lean.yml` turns the push into a prerelease.
+#
+# A candidate that breaks something fails here. A fix that also builds under the stable Lean belongs
+# on `main`, where the next run picks it up. Any other is pushed to `rc` by hand along with the
+# bump; a branch that carries the candidate already is left alone.
+#
+# The push has to start `tag-lean.yml`, which one made with `github.token` does not, so it is made
+# by the GitHub App that `update-deps.yml` describes.
+on:
+  schedule:
+    - cron: '53 */6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: update-rc
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  BRANCH: rc
+
+jobs:
+  update:
+    name: Rebuild the branch
+    if: github.repository == 'FormalizedFormalLogic/forgive'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint the app token
+        id: app-token
+        if: vars.BOT_APP_ID != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+
+      # Full history: the tags and the tip of `rc` are read below, and that tip is what the push
+      # leases.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token || github.token }}
+
+      # The highest version of all, which is a candidate only while its own release is not out.
+      # `sort -V` puts `~` before the end of the string, so a candidate sorts below that release.
+      - name: Resolve the candidate
+        id: lean
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+        run: |
+          set -euo pipefail
+          lean=$(gh api repos/leanprover/lean4/releases --jq '.[] | select(.draft | not) | .tag_name' \
+            | sed 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')
+          echo "lean=$lean" >> "$GITHUB_OUTPUT"
+          stale=false
+          case $lean in
+            *-*)
+              if git rev-parse --verify --quiet "refs/tags/$lean" >/dev/null; then
+                echo "$lean is tagged already; nothing to do"
+              elif [ "$(git show "origin/$BRANCH:lean-toolchain" 2>/dev/null | cut -d: -f2)" = "$lean" ]; then
+                echo "$BRANCH is already on $lean; nothing to do"
+              else
+                echo "the newest candidate is $lean"
+                stale=true
+              fi ;;
+            *) echo "no candidate is ahead of $lean; nothing to do" ;;
+          esac
+          echo "stale=$stale" >> "$GITHUB_OUTPUT"
+
+      - name: Bump the pins
+        id: bump
+        if: steps.lean.outputs.stale == 'true'
+        uses: ./.github/actions/bump-lean
+        with:
+          lean: ${{ steps.lean.outputs.lean }}
+
+      - uses: extractions/setup-just@v4
+        if: steps.bump.outputs.found == 'true'
+
+      - name: Build and test
+        if: steps.bump.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          lake build
+          just test
+
+      - name: Commit and push
+        if: steps.bump.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          LEAN: ${{ steps.lean.outputs.lean }}
+        run: |
+          set -euo pipefail
+          author=${APP_SLUG:+${APP_SLUG}[bot]}
+          author=${author:-github-actions[bot]}
+          git config user.name "$author"
+          git config user.email "$(gh api "/users/${author//\[bot\]/%5Bbot%5D}" --jq .id)+$author@users.noreply.github.com"
+          git commit -a -m "update: Lean $LEAN"
+          git push --force-with-lease origin "HEAD:refs/heads/$BRANCH"

@@ -1,0 +1,78 @@
+name: Bump Lean
+description: Move every pin in the working tree to a Lean version, without committing.
+
+inputs:
+  lean:
+    description: The Lean version, such as `v4.37.1`.
+    required: true
+
+outputs:
+  found:
+    description: Whether lean4-cli has a tag for that version. Nothing moves when it is `false`.
+    value: ${{ steps.cli.outputs.found }}
+  tag:
+    description: The lean4-cli tag that was pinned.
+    value: ${{ steps.cli.outputs.tag }}
+
+runs:
+  using: composite
+  steps:
+    # lean4-cli tags every `x.y.0` and its candidates, so a Lean patch release keeps the `x.y.0`
+    # tag. `lake update` never lowers the toolchain, so the newer `lean-toolchain` written below
+    # survives the older toolchain that tag carries.
+    - name: Resolve the lean4-cli tag
+      id: cli
+      shell: bash
+      env:
+        LEAN: ${{ inputs.lean }}
+        CLI: https://github.com/leanprover/lean4-cli
+      run: |
+        set -euo pipefail
+        exists() { git ls-remote --exit-code --tags "$CLI" "refs/tags/$1" >/dev/null 2>&1; }
+        if exists "$LEAN"; then
+          tag=$LEAN
+        elif exists "${LEAN%.*}.0"; then
+          tag="${LEAN%.*}.0"
+        else
+          echo "::warning::lean4-cli has no tag for $LEAN yet; leaving the pins alone"
+          echo "found=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "found=true" >> "$GITHUB_OUTPUT"
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "lean4-cli is pinned at $tag"
+
+    # Written before lake runs, so that lake runs under the toolchain it is resolving for.
+    - name: Bump the pins
+      if: steps.cli.outputs.found == 'true'
+      shell: bash
+      env:
+        LEAN: ${{ inputs.lean }}
+        TAG: ${{ steps.cli.outputs.tag }}
+      run: |
+        set -euo pipefail
+        echo "leanprover/lean4:$LEAN" > lean-toolchain
+        sed -i "s|^version = \"git#v.*\"$|version = \"git#$TAG\"|" lakefile.toml
+        grep -q "git#$TAG" lakefile.toml
+        echo "the toolchain is $(cat lean-toolchain)"
+
+    - name: Install elan
+      if: steps.cli.outputs.found == 'true'
+      uses: leanprover/lean-action@v1
+      with:
+        build: false
+        use-github-cache: false
+
+    # The test packages require this one by path and inherit lean4-cli through it, so their
+    # manifests pin it too. `lake update` writes them a `lean-toolchain`; they are meant to
+    # resolve this one's, so those are thrown away.
+    - name: Update the manifests
+      if: steps.cli.outputs.found == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        lake update
+        for pkg in test/*/lakefile.toml; do
+          (cd "$(dirname "$pkg")" && lake update)
+        done
+        rm -f test/*/lean-toolchain
