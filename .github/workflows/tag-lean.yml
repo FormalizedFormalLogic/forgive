@@ -1,8 +1,9 @@
 name: Release Lean
 
-# A release is a commit on `main` that carries a Lean version no release names yet. Its tag is the
-# Lean version it audits under, so `rev = "v4.34.0"` downstream means "the audit, under Lean
-# v4.34.0". Anything else that lands between two releases is picked up by its commit instead.
+# A release is a commit that carries a Lean version no release names yet: on `main` a stable one, on
+# `rc` a release candidate. Its tag is the Lean version it audits under, so `rev = "v4.34.0"`
+# downstream means "the audit, under Lean v4.34.0". Anything else that lands between two releases
+# is picked up by its commit instead.
 #
 # Idempotent: a release that already exists is left alone, and a tag without one, such as a
 # hand-written tag, gets its release where it stands.
@@ -10,12 +11,13 @@ on:
   push:
     branches:
       - main
+      - rc
     paths:
       - lean-toolchain
   workflow_dispatch:
 
 concurrency:
-  group: tag-lean
+  group: tag-lean-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -27,12 +29,12 @@ jobs:
     if: github.repository == 'FormalizedFormalLogic/forgive'
     runs-on: ubuntu-latest
     steps:
-      # The tip of `main`, not the commit that was pushed: `github.token` may not tag a commit
+      # The tip of the branch, not the commit that was pushed: `github.token` may not tag a commit
       # whose workflow files differ from the tip's, which is what a merge right behind the bump
       # can leave. Full history, because the notes start from the previous tag.
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.ref_name }}
           fetch-depth: 0
 
       - name: Tag the commit and publish the release
@@ -51,13 +53,11 @@ jobs:
           fi
           sha=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || git rev-parse HEAD)
           args=(--target "$sha" --title "$tag" --generate-notes)
-          # A stable release is compared with the previous stable one, a candidate with whatever
-          # came before it. Left to itself, GitHub starts a first candidate's notes from scratch.
-          case $tag in
-            *-*) args+=(--prerelease); skip=() ;;
-            *) skip=(--exclude '*-*') ;;
-          esac
-          if previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${skip[@]}" "$sha^" 2>/dev/null); then
+          case $tag in *-*) args+=(--prerelease) ;; esac
+          # The notes start from the nearest tag below. `rc` is rebuilt from `main` for every
+          # candidate, so there that is the last stable release. Left to itself, GitHub starts a
+          # first candidate's notes from scratch.
+          if previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$sha^" 2>/dev/null); then
             args+=(--notes-start-tag "$previous")
           fi
           # Creates the tag at `--target` unless it exists already.

@@ -1,8 +1,9 @@
 name: Update deps
 
-# Every six hours (and on demand) `main` is moved to the newest Lean release, release candidates
-# included, on a single long-lived branch behind one pull request labelled `update-deps`. Only the
-# pins move: whatever the new toolchain breaks is fixed by hand inside that same pull request.
+# Every six hours (and on demand) `main` is moved to the newest stable Lean release, on a single
+# long-lived branch behind one pull request labelled `update-deps`. Only the pins move: whatever
+# the new toolchain breaks is fixed by hand inside that same pull request. Release candidates go to
+# the `rc` branch instead, through `update-rc.yml`.
 #
 # Pushes made with `github.token` do not start `ci.yml`, and `main` requires its check, so the
 # branch and the pull request belong to the `ffl-automaton` GitHub App instead: the organization
@@ -28,7 +29,6 @@ permissions:
 env:
   BRANCH: update-deps
   LABEL: update-deps
-  CLI: https://github.com/leanprover/lean4-cli
 
 jobs:
   update:
@@ -82,17 +82,17 @@ jobs:
             git switch --force-create "$BRANCH" origin/main
           fi
 
-      # The highest version, not the latest release: `/releases` is ordered by date, and a patch to
-      # an older line ships after the next line's first candidate. `sort -V` puts `~` before the end
-      # of the string, so a candidate sorts below its own release.
+      # The highest stable version, not the latest release: `/releases` is ordered by date, and a
+      # patch to an older line can ship after a newer one.
       - name: Resolve the release
         id: lean
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
         run: |
           set -euo pipefail
-          lean=$(gh api repos/leanprover/lean4/releases --jq '.[] | select(.draft | not) | .tag_name' \
-            | sed 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')
+          lean=$(gh api repos/leanprover/lean4/releases \
+            --jq '.[] | select(.draft | not) | .tag_name | select(contains("-") | not)' \
+            | sort -V | tail -n 1)
           old=$(cut -d: -f2 < lean-toolchain)
           echo "lean=$lean" >> "$GITHUB_OUTPUT"
           echo "old=$old" >> "$GITHUB_OUTPUT"
@@ -102,68 +102,18 @@ jobs:
             exit 0
           fi
           echo "stale=true" >> "$GITHUB_OUTPUT"
-          echo "the branch is on $old; the highest release is $lean"
+          echo "the branch is on $old; the highest stable release is $lean"
 
-      # lean4-cli tags every `x.y.0` and nothing else, so a Lean patch release keeps the `x.y.0`
-      # tag. `lake update` never lowers the toolchain, so the newer `lean-toolchain` written
-      # below survives the older toolchain that tag carries.
-      - name: Resolve the lean4-cli tag
-        id: cli
-        if: steps.lean.outputs.stale == 'true'
-        env:
-          LEAN: ${{ steps.lean.outputs.lean }}
-        run: |
-          set -euo pipefail
-          exists() { git ls-remote --exit-code --tags "$CLI" "refs/tags/$1" >/dev/null 2>&1; }
-          if exists "$LEAN"; then
-            tag=$LEAN
-          elif exists "${LEAN%.*}.0"; then
-            tag="${LEAN%.*}.0"
-          else
-            echo "::warning::lean4-cli has no tag for $LEAN yet; leaving the pins alone"
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "found=true" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "lean4-cli is pinned at $tag"
-
-      # Written before lake runs, so that lake runs under the toolchain it is resolving for.
       - name: Bump the pins
-        if: steps.cli.outputs.found == 'true'
-        env:
-          LEAN: ${{ steps.lean.outputs.lean }}
-          TAG: ${{ steps.cli.outputs.tag }}
-        run: |
-          set -euo pipefail
-          echo "leanprover/lean4:$LEAN" > lean-toolchain
-          sed -i "s|^version = \"git#v.*\"$|version = \"git#$TAG\"|" lakefile.toml
-          grep -q "git#$TAG" lakefile.toml
-          echo "the toolchain is $(cat lean-toolchain)"
-
-      - name: Install elan
-        if: steps.cli.outputs.found == 'true'
-        uses: leanprover/lean-action@v1
+        id: bump
+        if: steps.lean.outputs.stale == 'true'
+        uses: ./.github/actions/bump-lean
         with:
-          build: false
-          use-github-cache: false
-
-      # The test packages require this one by path and inherit lean4-cli through it, so their
-      # manifests pin it too. `lake update` writes them a `lean-toolchain`; they are meant to
-      # resolve this one's, so those are thrown away.
-      - name: Update the manifests
-        if: steps.cli.outputs.found == 'true'
-        run: |
-          set -euo pipefail
-          lake update
-          for pkg in test/*/lakefile.toml; do
-            (cd "$(dirname "$pkg")" && lake update)
-          done
-          rm -f test/*/lean-toolchain
+          lean: ${{ steps.lean.outputs.lean }}
 
       - name: Commit and push
         id: push
-        if: steps.cli.outputs.found == 'true'
+        if: steps.bump.outputs.found == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
@@ -203,7 +153,7 @@ jobs:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
           LEAN: ${{ steps.lean.outputs.lean }}
           OLD: ${{ steps.lean.outputs.old }}
-          TAG: ${{ steps.cli.outputs.tag }}
+          TAG: ${{ steps.bump.outputs.tag }}
         run: |
           set -euo pipefail
           title="update: Lean $LEAN"

@@ -48,6 +48,9 @@ is on.
 rev = "v4.34.0"   # the audit, under Lean v4.34.0
 ```
 
+Release candidates live on the `rc` branch and are published as prereleases, tagged the same way.
+`update-rc.yml` rebuilds that branch from `main` for each one, so require the tag, never the branch.
+
 Between two releases there is no tag. To take something that landed since, require its commit.
 
 ## `forgive.yml`
