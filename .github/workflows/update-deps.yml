@@ -193,7 +193,7 @@ jobs:
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       # The title becomes the commit subject on `main`, and `tag-lean.yml` turns that commit into
-      # the release tag, so it names the release that landed.
+      # the release, so it names the release that landed.
       - name: Open or refresh the pull request
         if: steps.push.outputs.pushed == 'true'
         env:
@@ -208,7 +208,7 @@ jobs:
           body=$(cat <<EOF
           Moves the toolchain from \`$OLD\` to [\`$LEAN\`](https://github.com/leanprover/lean4/releases/tag/$LEAN) and lean4-cli to \`$TAG\`.
 
-          Opened by \`.github/workflows/update-deps.yml\`, which moves the pins only; anything the release breaks is fixed in this pull request. Merging it tags \`main\` as \`$LEAN\`. This body is rewritten on every run; leave notes in a comment.
+          Opened by \`.github/workflows/update-deps.yml\`, which moves the pins only; anything the release breaks is fixed in this pull request. Merging it releases \`main\` as \`$LEAN\`. This body is rewritten on every run; leave notes in a comment.
           EOF
           )
           if [ -n "$PR_NUMBER" ]; then

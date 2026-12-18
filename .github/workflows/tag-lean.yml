@@ -1,11 +1,11 @@
-name: Tag Lean
+name: Release Lean
 
-# A release is a commit on `main` that carries a Lean version no tag names yet. The tag is the
+# A release is a commit on `main` that carries a Lean version no release names yet. Its tag is the
 # Lean version it audits under, so `rev = "v4.34.0"` downstream means "the audit, under Lean
 # v4.34.0". Anything else that lands between two releases is picked up by its commit instead.
 #
-# Idempotent: a tag that already exists is left alone, so a hand-written one wins and a rerun
-# costs nothing.
+# Idempotent: a release that already exists is left alone, and a tag without one, such as a
+# hand-written tag, gets its release where it stands.
 on:
   push:
     branches:
@@ -22,14 +22,20 @@ permissions:
   contents: write
 
 jobs:
-  tag:
-    name: Tag the Lean version
+  release:
+    name: Release the Lean version
     if: github.repository == 'FormalizedFormalLogic/forgive'
     runs-on: ubuntu-latest
     steps:
+      # The tip of `main`, not the commit that was pushed: `github.token` may not tag a commit
+      # whose workflow files differ from the tip's, which is what a merge right behind the bump
+      # can leave. Full history, because the notes start from the previous tag.
       - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
 
-      - name: Tag the commit
+      - name: Tag the commit and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -39,10 +45,21 @@ jobs:
             v[0-9]*) ;;
             *) echo "::error::the toolchain '$(cat lean-toolchain)' has no version to tag"; exit 1 ;;
           esac
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
-            echo "$tag exists already; leaving it where it is"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is released already; leaving it as it is"
             exit 0
           fi
-          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
-            -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" --jq .ref
-          echo "tagged $GITHUB_SHA as $tag"
+          sha=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}" || git rev-parse HEAD)
+          args=(--target "$sha" --title "$tag" --generate-notes)
+          # A stable release is compared with the previous stable one, a candidate with whatever
+          # came before it. Left to itself, GitHub starts a first candidate's notes from scratch.
+          case $tag in
+            *-*) args+=(--prerelease); skip=() ;;
+            *) skip=(--exclude '*-*') ;;
+          esac
+          if previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "${skip[@]}" "$sha^" 2>/dev/null); then
+            args+=(--notes-start-tag "$previous")
+          fi
+          # Creates the tag at `--target` unless it exists already.
+          gh release create "$tag" "${args[@]}"
+          echo "released $sha as $tag (notes since ${previous:-the beginning})"
