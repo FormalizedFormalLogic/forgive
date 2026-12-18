@@ -8,6 +8,8 @@ name: Update deps
 # branch and the pull request belong to the `ffl-automaton` GitHub App instead: the organization
 # variable `BOT_APP_ID` and the secret `BOT_APP_PRIVATE_KEY` (contents and pull requests: write;
 # issues: write, for the label). The App has to be installed on this repository.
+#
+# The pull request is set to auto-merge (squash): it lands as soon as the required check passes.
 on:
   schedule:
     - cron: '23 */6 * * *'
@@ -211,6 +213,10 @@ jobs:
           )
           if [ -n "$PR_NUMBER" ]; then
             gh pr edit "$PR_NUMBER" --title "$title" --body "$body"
+            pr=$PR_NUMBER
           else
-            gh pr create --base main --head "$BRANCH" --label "$LABEL" --title "$title" --body "$body"
+            pr=$(gh pr create --base main --head "$BRANCH" --label "$LABEL" --title "$title" --body "$body")
           fi
+          # Merge once `main`'s required check passes. A bump the release breaks stays open until
+          # it is fixed here. Idempotent, so every run may ask again.
+          gh pr merge "$pr" --auto --squash
