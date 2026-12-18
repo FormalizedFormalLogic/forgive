@@ -41,7 +41,8 @@ environment that failed to load. The command line is
 
 The audit reads the oleans and Lean's own internals, so it runs only under the Lean it was built
 for. `main` follows the newest stable release: `update-deps.yml` opens the bump, and merging it
-tags that commit with the Lean version it audits under. Require the tag your toolchain is on.
+releases that commit, tagged with the Lean version it audits under. Require the tag your toolchain
+is on.
 
 ```toml
 rev = "v4.34.0"   # the audit, under Lean v4.34.0
